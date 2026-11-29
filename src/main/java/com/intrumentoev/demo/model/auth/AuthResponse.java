@@ -29,6 +29,7 @@ public class AuthResponse {
     private Boolean emailVerified;
     private Boolean hasBiometricRegistered;
     private String biometricType;
+    private Boolean totpEnabled;
     private OffsetDateTime lastLoginAt;
 
     // Campos para desafío de verificación / 2FA en login o registro
@@ -53,6 +54,7 @@ public class AuthResponse {
                 .emailVerified(auth.getEmailVerified())
                 .hasBiometricRegistered(auth.getBiometricTemplate() != null && auth.getBiometricTemplate().length > 0)
                 .biometricType(auth.getBiometricType())
+                .totpEnabled(Boolean.TRUE.equals(auth.getTotpEnabled()))
                 .lastLoginAt(auth.getLastLoginAt())
                 .build();
     }

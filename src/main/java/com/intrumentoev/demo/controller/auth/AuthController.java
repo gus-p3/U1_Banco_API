@@ -260,4 +260,34 @@ public class AuthController {
             @PathVariable("id") String id) {
         return ResponseEntity.ok(authChallengeService.rechazarDesdeMovil(usuario, id));
     }
+
+    @Operation(summary = "Generar clave secreta y URI otpauth:// para vincular Google Authenticator desde la app móvil")
+    @PostMapping(value = "/2fa/totp/setup", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<TotpSetupResponse> setupTotp(@AuthenticationPrincipal AuthenticatedClient usuario) {
+        return ResponseEntity.ok(authChallengeService.setupTotp(usuario));
+    }
+
+    @Operation(summary = "Confirmar código de 6 dígitos y activar Google Authenticator")
+    @PostMapping(
+            value = "/2fa/totp/activar",
+            consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE
+    )
+    public ResponseEntity<TotpStatusResponse> activarTotp(
+            @AuthenticationPrincipal AuthenticatedClient usuario,
+            @Valid @RequestBody TotpActivateRequest request) {
+        return ResponseEntity.ok(authChallengeService.activarTotp(usuario, request));
+    }
+
+    @Operation(summary = "Desactivar Google Authenticator")
+    @PostMapping(value = "/2fa/totp/desactivar", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<TotpStatusResponse> desactivarTotp(@AuthenticationPrincipal AuthenticatedClient usuario) {
+        return ResponseEntity.ok(authChallengeService.desactivarTotp(usuario));
+    }
+
+    @Operation(summary = "Consultar si Google Authenticator y biometría están activos")
+    @GetMapping(value = "/2fa/totp/estado", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<TotpStatusResponse> obtenerEstadoTotp(@AuthenticationPrincipal AuthenticatedClient usuario) {
+        return ResponseEntity.ok(authChallengeService.obtenerEstadoTotp(usuario));
+    }
 }

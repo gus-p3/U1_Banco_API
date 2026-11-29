@@ -42,6 +42,7 @@ class Auth2faIntegrationTest {
     @Autowired private ObjectMapper objectMapper;
     @Autowired private JwtTokenService jwtTokenService;
     @Autowired private AuthRepository authRepository;
+    @Autowired private com.intrumentoev.demo.service.service.auth.TotpService totpService;
 
     @MockitoBean private ProductoService productoService;
     @MockitoBean private GestoPagoTokenService tokenService;
@@ -49,8 +50,8 @@ class Auth2faIntegrationTest {
     @MockitoBean private EmailService emailService;
 
     @Test
-    @DisplayName("Login Web con 2FA ofrece 2 opciones y permite verificar código enviado por correo (Brevo)")
-    void loginWebConCodigoCorreo() throws Exception {
+    @DisplayName("Login Web sin TOTP solo permite huella y rechaza envío de código por correo")
+    void loginWebSinTotpSoloPermiteHuella() throws Exception {
         String loginBody = mockMvc.perform(post("/v1/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
@@ -60,32 +61,71 @@ class Auth2faIntegrationTest {
                         ))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.requiresVerification").value(true))
-                .andExpect(jsonPath("$.verificationPurpose").value("LOGIN_2FA"))
+                .andExpect(jsonPath("$.availableMethods[0]").value("MOBILE_BIOMETRIC"))
                 .andReturn().getResponse().getContentAsString();
 
         JsonNode challenge = objectMapper.readTree(loginBody);
         String challengeId = challenge.get("challengeId").asText();
         String pollToken = challenge.get("pollToken").asText();
 
+        // Enviar código por correo en Web para login debe ser rechazado con 422 UNPROCESSABLE_ENTITY
         mockMvc.perform(post("/v1/auth/2fa/enviar-codigo")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "challengeId", challengeId,
                                 "pollToken", pollToken
                         ))))
+                .andExpect(status().isUnprocessableEntity());
+    }
+
+    @Test
+    @DisplayName("Enrolar Google Authenticator desde móvil y hacer login en Web con código TOTP")
+    void loginWebConGoogleAuthenticator() throws Exception {
+        Long idClient = authRepository.findByEmail(DemoUserInitializer.DEMO_EMAIL).orElseThrow().getIdClient();
+        String bearer = "Bearer " + jwtTokenService.generateAccessToken(idClient, 1L, DemoUserInitializer.DEMO_EMAIL, AuthMethod.PASSWORD, Role.CLIENT);
+
+        // 1. Setup TOTP desde app móvil
+        String setupBody = mockMvc.perform(post("/v1/auth/2fa/totp/setup").header("Authorization", bearer))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.codeSent").value(true));
+                .andExpect(jsonPath("$.secret").isNotEmpty())
+                .andExpect(jsonPath("$.otpauthUri").isNotEmpty())
+                .andReturn().getResponse().getContentAsString();
 
-        ArgumentCaptor<String> codeCaptor = ArgumentCaptor.forClass(String.class);
-        verify(emailService, atLeastOnce()).enviarCodigoVerificacion(
-                eq(DemoUserInitializer.DEMO_EMAIL), anyString(), codeCaptor.capture(), eq("LOGIN_2FA"), anyLong());
+        String secret = objectMapper.readTree(setupBody).get("secret").asText();
+        String currentTotp = totpService.generateCurrentCode(secret);
 
+        // 2. Activar TOTP desde móvil con el código de 6 dígitos
+        mockMvc.perform(post("/v1/auth/2fa/totp/activar")
+                        .header("Authorization", bearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("code", currentTotp))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totpEnabled").value(true));
+
+        // 3. Login en Web: ahora ofrece TOTP_CODE
+        String loginBody = mockMvc.perform(post("/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "email", DemoUserInitializer.DEMO_EMAIL,
+                                "password", DemoUserInitializer.DEMO_PASSWORD,
+                                "channel", "WEB"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.availableMethods").isArray())
+                .andReturn().getResponse().getContentAsString();
+
+        JsonNode challenge = objectMapper.readTree(loginBody);
+        String challengeId = challenge.get("challengeId").asText();
+        String pollToken = challenge.get("pollToken").asText();
+
+        // 4. Verificar código de Google Authenticator en Web
+        String currentLoginCode = totpService.generateCurrentCode(secret);
         String verifyBody = mockMvc.perform(post("/v1/auth/verificar-codigo")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "challengeId", challengeId,
                                 "pollToken", pollToken,
-                                "code", codeCaptor.getValue()
+                                "code", currentLoginCode
                         ))))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();

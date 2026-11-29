@@ -25,6 +25,9 @@ public interface AuthMapper {
     @Mapping(target = "isActive", constant = "true")
     @Mapping(target = "emailVerified", constant = "true")
     @Mapping(target = "emailVerifiedAt", ignore = true)
+    @Mapping(target = "totpSecret", ignore = true)
+    @Mapping(target = "totpEnabled", constant = "false")
+    @Mapping(target = "totpEnabledAt", ignore = true)
     Auth toEntity(AuthRegisterRequest request);
 
     /**
@@ -34,6 +37,7 @@ public interface AuthMapper {
     @Mapping(target = "tokenType", constant = "Bearer")
     @Mapping(target = "expiresIn", ignore = true)
     @Mapping(target = "hasBiometricRegistered", expression = "java(entity.getBiometricTemplate() != null && entity.getBiometricTemplate().length > 0)")
+    @Mapping(target = "totpEnabled", expression = "java(Boolean.TRUE.equals(entity.getTotpEnabled()))")
     @Mapping(target = "requiresVerification", ignore = true)
     @Mapping(target = "verificationPurpose", ignore = true)
     @Mapping(target = "challengeId", ignore = true)

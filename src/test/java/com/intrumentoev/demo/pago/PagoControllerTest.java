@@ -214,7 +214,7 @@ class PagoControllerTest extends PagoIntegrationTestBase {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.codigo", is(0)))
                 .andExpect(jsonPath("$.estado", is("RECHAZADO")))
-                .andExpect(jsonPath("$.mensaje", is("Saldo insuficiente del distribuidor")));
+                .andExpect(jsonPath("$.mensaje", is("El pago no se pudo procesar, intente de nuevo más tarde")));
     }
 
     @Test

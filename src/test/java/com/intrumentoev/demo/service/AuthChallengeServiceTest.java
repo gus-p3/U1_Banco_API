@@ -42,6 +42,7 @@ class AuthChallengeServiceTest {
     @Mock private PushNotificationService pushNotificationService;
     @Mock private JwtTokenService jwtTokenService;
     @Mock private AuthMapper authMapper;
+    @Mock private com.intrumentoev.demo.service.service.auth.TotpService totpService;
 
     @InjectMocks
     private AuthChallengeServiceImpl service;
@@ -112,11 +113,11 @@ class AuthChallengeServiceTest {
     }
 
     @Test
-    void loginWebConHuellaOfreceDosOpcionesYApruebaDesdeMovil() {
+    void loginWebSinTotpSoloPermiteHuellaYApruebaDesdeMovil() {
         when(challengeRepository.save(any(AuthChallenge.class))).thenAnswer(i -> i.getArgument(0));
 
         AuthResponse challengeResp = service.iniciarDesafioLogin(auth, "WEB");
-        assertThat(challengeResp.getAvailableMethods()).containsExactly("EMAIL_CODE", "MOBILE_BIOMETRIC");
+        assertThat(challengeResp.getAvailableMethods()).containsExactly("MOBILE_BIOMETRIC");
         assertThat(challengeResp.getCodeSent()).isFalse();
         verifyNoInteractions(emailService);
 
@@ -125,6 +126,12 @@ class AuthChallengeServiceTest {
         AuthChallenge saved = chCaptor.getValue();
 
         when(challengeRepository.findById(saved.getId())).thenReturn(Optional.of(saved));
+
+        // En Web no se permite solicitar código por correo para LOGIN_2FA
+        assertThatThrownBy(() -> service.enviarCodigoPorCorreo(new ChallengeActionRequest(saved.getId(), saved.getPollToken())))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("no permite código por correo");
+
         AuthChallengeStatusResponse reqBio = service.solicitarHuellaMovil(new ChallengeActionRequest(saved.getId(), saved.getPollToken()));
         assertThat(reqBio.getBiometricRequested()).isTrue();
         verify(pushNotificationService).enviarNotificacionLogin2fa(eq(10L), eq(saved));
@@ -148,6 +155,57 @@ class AuthChallengeServiceTest {
         assertThat(polled.getAuthResponse()).isNotNull();
         assertThat(polled.getAuthResponse().getToken()).isEqualTo("jwt-bio");
         assertThat(saved.getEstado()).isEqualTo("CONSUMIDO");
+    }
+
+    @Test
+    void loginWebConTotpHabilitadoPermiteVerificarConGoogleAuthenticator() {
+        auth.setTotpEnabled(true);
+        auth.setTotpSecret("JBSWY3DPEHPK3PXP");
+        when(challengeRepository.save(any(AuthChallenge.class))).thenAnswer(i -> i.getArgument(0));
+
+        AuthResponse challengeResp = service.iniciarDesafioLogin(auth, "WEB");
+        assertThat(challengeResp.getAvailableMethods()).containsExactly("TOTP_CODE", "MOBILE_BIOMETRIC");
+        assertThat(challengeResp.getCodeSent()).isFalse();
+
+        ArgumentCaptor<AuthChallenge> chCaptor = ArgumentCaptor.forClass(AuthChallenge.class);
+        verify(challengeRepository).save(chCaptor.capture());
+        AuthChallenge saved = chCaptor.getValue();
+
+        when(challengeRepository.findById(saved.getId())).thenReturn(Optional.of(saved));
+        when(authRepository.findByIdClient(10L)).thenReturn(Optional.of(auth));
+        when(totpService.verifyCode(eq("JBSWY3DPEHPK3PXP"), eq("123456"))).thenReturn(true);
+        when(jwtTokenService.generateAccessToken(anyLong(), anyLong(), anyString(), eq(AuthMethod.PASSWORD), any())).thenReturn("jwt-totp");
+        when(jwtTokenService.generateRefreshToken()).thenReturn("rt-totp");
+        when(jwtTokenService.getRefreshTokenExpirationDays()).thenReturn(7L);
+        when(jwtTokenService.getAccessTokenExpirationSeconds()).thenReturn(300L);
+        when(authMapper.toResponse(eq(auth), eq("jwt-totp"), eq("rt-totp"), eq(300L)))
+                .thenReturn(AuthResponse.builder().token("jwt-totp").refreshToken("rt-totp").build());
+
+        AuthResponse verified = service.verificarCodigo(new VerifyCodeRequest(saved.getId(), saved.getPollToken(), "123456"));
+        assertThat(verified.getToken()).isEqualTo("jwt-totp");
+        assertThat(saved.getEstado()).isEqualTo("CONSUMIDO");
+    }
+
+    @Test
+    void enrolamientoTotpSetupYActivarConExito() {
+        when(authRepository.findByIdClient(10L)).thenReturn(Optional.of(auth));
+        when(authRepository.save(any(Auth.class))).thenAnswer(i -> i.getArgument(0));
+        when(totpService.generateSecretKey()).thenReturn("SEC123");
+        when(totpService.generateTotpUri(eq("user@banco.com"), eq("SEC123"))).thenReturn("otpauth://test");
+
+        TotpSetupResponse setup = service.setupTotp(principal);
+        assertThat(setup.getSecret()).isEqualTo("SEC123");
+        assertThat(setup.getOtpauthUri()).isEqualTo("otpauth://test");
+        assertThat(auth.getTotpSecret()).isEqualTo("SEC123");
+
+        when(totpService.verifyCode("SEC123", "654321")).thenReturn(true);
+        TotpStatusResponse act = service.activarTotp(principal, new TotpActivateRequest("654321"));
+        assertThat(act.getTotpEnabled()).isTrue();
+        assertThat(auth.getTotpEnabled()).isTrue();
+
+        TotpStatusResponse des = service.desactivarTotp(principal);
+        assertThat(des.getTotpEnabled()).isFalse();
+        assertThat(auth.getTotpEnabled()).isFalse();
     }
 
     @Test

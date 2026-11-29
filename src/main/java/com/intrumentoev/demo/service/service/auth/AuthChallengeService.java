@@ -26,4 +26,12 @@ public interface AuthChallengeService {
     PendingLogin2faResponse aprobarConHuellaMovil(AuthenticatedClient usuario, String challengeId);
 
     PendingLogin2faResponse rechazarDesdeMovil(AuthenticatedClient usuario, String challengeId);
+
+    TotpSetupResponse setupTotp(AuthenticatedClient usuario);
+
+    TotpStatusResponse activarTotp(AuthenticatedClient usuario, TotpActivateRequest request);
+
+    TotpStatusResponse desactivarTotp(AuthenticatedClient usuario);
+
+    TotpStatusResponse obtenerEstadoTotp(AuthenticatedClient usuario);
 }

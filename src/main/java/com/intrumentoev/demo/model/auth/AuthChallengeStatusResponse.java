@@ -21,6 +21,7 @@ public class AuthChallengeStatusResponse {
     private String email;
     private Boolean allowBiometric;
     private Boolean biometricRequested;
+    private Boolean totpEnabled;
     private Boolean codeSent;
     private OffsetDateTime expiraEn;
     private AuthResponse authResponse;

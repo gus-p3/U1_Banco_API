@@ -53,6 +53,7 @@ public class AuthChallengeServiceImpl implements AuthChallengeService {
     private final PushNotificationService pushNotificationService;
     private final JwtTokenService jwtTokenService;
     private final AuthMapper authMapper;
+    private final com.intrumentoev.demo.service.service.auth.TotpService totpService;
 
     @Value("${auth.verification.ttl-seconds:600}")
     private long verificationTtlSeconds = 600L;
@@ -111,22 +112,33 @@ public class AuthChallengeServiceImpl implements AuthChallengeService {
         }
 
         boolean hasBiometric = auth.getBiometricTemplate() != null && auth.getBiometricTemplate().length > 0;
-        boolean allowBiometric = "WEB".equals(canal) && hasBiometric;
+        boolean hasTotp = Boolean.TRUE.equals(auth.getTotpEnabled()) && auth.getTotpSecret() != null && !auth.getTotpSecret().isBlank();
+        boolean isWeb = "WEB".equals(canal);
+        boolean allowBiometric = isWeb ? hasBiometric : false;
         long ttl = Math.max(60L, login2faTtlSeconds);
         String challengeId = UUID.randomUUID().toString();
         String pollToken = UUID.randomUUID().toString();
         OffsetDateTime now = OffsetDateTime.now();
 
-        // En móvil (o web sin huella registrada), enviamos el código de correo de inmediato.
-        // En web con huella registrada, ofrecemos las 2 opciones (enviar código o autorizar con huella del teléfono).
-        boolean autoEnviarCodigo = !"WEB".equals(canal) || !allowBiometric;
+        // En Web: En lugar de código por correo, usamos Google Authenticator.
+        // Si Google Authenticator no está habilitado desde la móvil, solo permitimos iniciar sesión con huella.
+        boolean autoEnviarCodigo = false;
         String codeHash = null;
         OffsetDateTime codeSentAt = null;
-        String codeToSend = null;
-        if (autoEnviarCodigo) {
-            codeToSend = generarCodigo6();
+
+        if (!isWeb) {
+            autoEnviarCodigo = true;
+            String codeToSend = generarCodigo6();
             codeHash = hashCodigo(challengeId, codeToSend);
             codeSentAt = now;
+            String nombre = resolverNombreCliente(auth.getIdClient());
+            emailService.enviarCodigoVerificacion(
+                    auth.getEmail(),
+                    nombre,
+                    codeToSend,
+                    PURPOSE_LOGIN_2FA,
+                    Math.max(1L, ttl / 60L)
+            );
         }
 
         AuthChallenge challenge = AuthChallenge.builder()
@@ -147,21 +159,16 @@ public class AuthChallengeServiceImpl implements AuthChallengeService {
 
         challengeRepository.save(challenge);
 
-        if (autoEnviarCodigo) {
-            String nombre = resolverNombreCliente(auth.getIdClient());
-            emailService.enviarCodigoVerificacion(
-                    auth.getEmail(),
-                    nombre,
-                    codeToSend,
-                    PURPOSE_LOGIN_2FA,
-                    Math.max(1L, ttl / 60L)
-            );
-        }
-
         List<String> methods = new ArrayList<>();
-        methods.add("EMAIL_CODE");
-        if (allowBiometric) {
-            methods.add("MOBILE_BIOMETRIC");
+        if (isWeb) {
+            if (hasTotp) {
+                methods.add("TOTP_CODE");
+            }
+            if (hasBiometric) {
+                methods.add("MOBILE_BIOMETRIC");
+            }
+        } else {
+            methods.add("EMAIL_CODE");
         }
 
         return construirRespuestaDesafio(auth, challenge, methods, autoEnviarCodigo, ttl);
@@ -172,6 +179,13 @@ public class AuthChallengeServiceImpl implements AuthChallengeService {
     public AuthChallengeStatusResponse enviarCodigoPorCorreo(ChallengeActionRequest request) {
         AuthChallenge challenge = obtenerYValidarPollToken(request.getChallengeId(), request.getPollToken());
         validarPendienteVigente(challenge);
+
+        if ("WEB".equalsIgnoreCase(challenge.getChannel()) && PURPOSE_LOGIN_2FA.equals(challenge.getPurpose())) {
+            throw new BusinessException(
+                    ErrorCode.BUSINESS_VALIDATION,
+                    "El inicio de sesión en Web no permite código por correo. Utiliza Google Authenticator o huella digital."
+            );
+        }
 
         OffsetDateTime now = OffsetDateTime.now();
         if (challenge.getCodeSentAt() != null && now.isBefore(challenge.getCodeSentAt().plusSeconds(RESEND_COOLDOWN_SECONDS))) {
@@ -202,7 +216,7 @@ public class AuthChallengeServiceImpl implements AuthChallengeService {
         if (!Boolean.TRUE.equals(challenge.getAllowBiometric())) {
             throw new BusinessException(
                     ErrorCode.BUSINESS_VALIDATION,
-                    "Tu cuenta aún no tiene huella digital registrada en Android. Usa el código enviado a tu correo."
+                    "Tu cuenta aún no tiene huella digital registrada en Android."
             );
         }
 
@@ -218,26 +232,30 @@ public class AuthChallengeServiceImpl implements AuthChallengeService {
         AuthChallenge challenge = obtenerYValidarPollToken(request.getChallengeId(), request.getPollToken());
         validarPendienteVigente(challenge);
 
-        if (challenge.getCodeHash() == null || challenge.getCodeHash().isBlank()) {
-            throw new BusinessException(ErrorCode.VERIFICATION_CODE_INVALID, "Primero solicita el envío del código a tu correo.");
-        }
-
-        String esperado = challenge.getCodeHash();
-        String recibido = hashCodigo(challenge.getId(), request.getCode().trim());
-        if (!MessageDigest.isEqual(esperado.getBytes(StandardCharsets.UTF_8), recibido.getBytes(StandardCharsets.UTF_8))) {
-            int intentos = (challenge.getAttempts() != null ? challenge.getAttempts() : 0) + 1;
-            challenge.setAttempts(intentos);
-            if (intentos >= MAX_ATTEMPTS) {
-                challenge.setEstado(ESTADO_RECHAZADO);
-                challengeRepository.save(challenge);
-                throw new BusinessException(ErrorCode.VERIFICATION_CODE_INVALID, "Demasiados intentos incorrectos. Inicia sesión nuevamente para generar otro código.");
-            }
-            challengeRepository.save(challenge);
-            throw new BusinessException(ErrorCode.VERIFICATION_CODE_INVALID, "El código de verificación es incorrecto.");
-        }
-
         Auth auth = authRepository.findByIdClient(challenge.getIdClient())
                 .orElseThrow(() -> new BusinessException(ErrorCode.CLIENT_NOT_FOUND, String.valueOf(challenge.getIdClient())));
+
+        if ("WEB".equalsIgnoreCase(challenge.getChannel()) && PURPOSE_LOGIN_2FA.equals(challenge.getPurpose())) {
+            if (!Boolean.TRUE.equals(auth.getTotpEnabled()) || auth.getTotpSecret() == null || auth.getTotpSecret().isBlank()) {
+                throw new BusinessException(
+                        ErrorCode.BUSINESS_VALIDATION,
+                        "Google Authenticator no está configurado en tu cuenta móvil. Inicia sesión con huella digital."
+                );
+            }
+            if (!totpService.verifyCode(auth.getTotpSecret(), request.getCode())) {
+                registrarIntentoFallido(challenge, "El código de Google Authenticator es incorrecto o ha expirado.");
+            }
+        } else {
+            if (challenge.getCodeHash() == null || challenge.getCodeHash().isBlank()) {
+                throw new BusinessException(ErrorCode.VERIFICATION_CODE_INVALID, "Primero solicita el envío del código a tu correo.");
+            }
+
+            String esperado = challenge.getCodeHash();
+            String recibido = hashCodigo(challenge.getId(), request.getCode().trim());
+            if (!MessageDigest.isEqual(esperado.getBytes(StandardCharsets.UTF_8), recibido.getBytes(StandardCharsets.UTF_8))) {
+                registrarIntentoFallido(challenge, "El código de verificación es incorrecto.");
+            }
+        }
 
         if (PURPOSE_EMAIL_VERIFICATION.equals(challenge.getPurpose())) {
             auth.setEmailVerified(true);
@@ -248,6 +266,18 @@ public class AuthChallengeServiceImpl implements AuthChallengeService {
         challengeRepository.save(challenge);
 
         return emitirTokensFinales(auth, AuthMethod.PASSWORD);
+    }
+
+    private void registrarIntentoFallido(AuthChallenge challenge, String mensajeError) {
+        int intentos = (challenge.getAttempts() != null ? challenge.getAttempts() : 0) + 1;
+        challenge.setAttempts(intentos);
+        if (intentos >= MAX_ATTEMPTS) {
+            challenge.setEstado(ESTADO_RECHAZADO);
+            challengeRepository.save(challenge);
+            throw new BusinessException(ErrorCode.VERIFICATION_CODE_INVALID, "Demasiados intentos incorrectos. Inicia sesión nuevamente para generar otro código.");
+        }
+        challengeRepository.save(challenge);
+        throw new BusinessException(ErrorCode.VERIFICATION_CODE_INVALID, mensajeError);
     }
 
     @Override
@@ -326,6 +356,82 @@ public class AuthChallengeServiceImpl implements AuthChallengeService {
         return aPendienteMovil(challengeRepository.save(challenge));
     }
 
+    @Override
+    @Transactional
+    public TotpSetupResponse setupTotp(AuthenticatedClient usuario) {
+        Auth auth = authRepository.findByIdClient(usuario.getIdClient())
+                .orElseThrow(() -> new BusinessException(ErrorCode.CLIENT_NOT_FOUND, String.valueOf(usuario.getIdClient())));
+        String secret = totpService.generateSecretKey();
+        auth.setTotpSecret(secret);
+        authRepository.save(auth);
+
+        String uri = totpService.generateTotpUri(auth.getEmail(), secret);
+        return TotpSetupResponse.builder()
+                .secret(secret)
+                .otpauthUri(uri)
+                .digits(6)
+                .period(30)
+                .message("Escanea el código QR o copia la clave secreta en Google Authenticator, luego introduce el código de 6 dígitos para activarlo.")
+                .build();
+    }
+
+    @Override
+    @Transactional
+    public TotpStatusResponse activarTotp(AuthenticatedClient usuario, TotpActivateRequest request) {
+        Auth auth = authRepository.findByIdClient(usuario.getIdClient())
+                .orElseThrow(() -> new BusinessException(ErrorCode.CLIENT_NOT_FOUND, String.valueOf(usuario.getIdClient())));
+        if (auth.getTotpSecret() == null || auth.getTotpSecret().isBlank()) {
+            throw new BusinessException(ErrorCode.BUSINESS_VALIDATION, "Primero debes solicitar la configuración de Google Authenticator.");
+        }
+        if (!totpService.verifyCode(auth.getTotpSecret(), request.getCode())) {
+            throw new BusinessException(ErrorCode.VERIFICATION_CODE_INVALID, "El código de Google Authenticator es incorrecto o ha expirado.");
+        }
+        auth.setTotpEnabled(true);
+        auth.setTotpEnabledAt(OffsetDateTime.now());
+        authRepository.save(auth);
+
+        boolean hasBiometric = auth.getBiometricTemplate() != null && auth.getBiometricTemplate().length > 0;
+        return TotpStatusResponse.builder()
+                .totpEnabled(true)
+                .totpEnabledAt(auth.getTotpEnabledAt())
+                .hasBiometric(hasBiometric)
+                .email(auth.getEmail())
+                .build();
+    }
+
+    @Override
+    @Transactional
+    public TotpStatusResponse desactivarTotp(AuthenticatedClient usuario) {
+        Auth auth = authRepository.findByIdClient(usuario.getIdClient())
+                .orElseThrow(() -> new BusinessException(ErrorCode.CLIENT_NOT_FOUND, String.valueOf(usuario.getIdClient())));
+        auth.setTotpEnabled(false);
+        auth.setTotpSecret(null);
+        auth.setTotpEnabledAt(null);
+        authRepository.save(auth);
+
+        boolean hasBiometric = auth.getBiometricTemplate() != null && auth.getBiometricTemplate().length > 0;
+        return TotpStatusResponse.builder()
+                .totpEnabled(false)
+                .totpEnabledAt(null)
+                .hasBiometric(hasBiometric)
+                .email(auth.getEmail())
+                .build();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public TotpStatusResponse obtenerEstadoTotp(AuthenticatedClient usuario) {
+        Auth auth = authRepository.findByIdClient(usuario.getIdClient())
+                .orElseThrow(() -> new BusinessException(ErrorCode.CLIENT_NOT_FOUND, String.valueOf(usuario.getIdClient())));
+        boolean hasBiometric = auth.getBiometricTemplate() != null && auth.getBiometricTemplate().length > 0;
+        return TotpStatusResponse.builder()
+                .totpEnabled(Boolean.TRUE.equals(auth.getTotpEnabled()))
+                .totpEnabledAt(auth.getTotpEnabledAt())
+                .hasBiometric(hasBiometric)
+                .email(auth.getEmail())
+                .build();
+    }
+
     private AuthChallenge obtenerYValidarPollToken(String challengeId, String pollToken) {
         if (challengeId == null || challengeId.isBlank() || pollToken == null || pollToken.isBlank()) {
             throw new BusinessException(ErrorCode.AUTHORIZATION_NOT_FOUND, String.valueOf(challengeId));
@@ -379,6 +485,7 @@ public class AuthChallengeServiceImpl implements AuthChallengeService {
                 .emailVerified(auth.getEmailVerified())
                 .hasBiometricRegistered(auth.getBiometricTemplate() != null && auth.getBiometricTemplate().length > 0)
                 .biometricType(auth.getBiometricType())
+                .totpEnabled(Boolean.TRUE.equals(auth.getTotpEnabled()))
                 .requiresVerification(true)
                 .verificationPurpose(challenge.getPurpose())
                 .challengeId(challenge.getId())
@@ -405,6 +512,8 @@ public class AuthChallengeServiceImpl implements AuthChallengeService {
     }
 
     private AuthChallengeStatusResponse aEstadoRespuesta(AuthChallenge c, AuthResponse authResponse) {
+        Auth auth = authRepository.findByIdClient(c.getIdClient()).orElse(null);
+        boolean totp = auth != null && Boolean.TRUE.equals(auth.getTotpEnabled());
         return AuthChallengeStatusResponse.builder()
                 .challengeId(c.getId())
                 .estado(c.getEstado())
@@ -413,6 +522,7 @@ public class AuthChallengeServiceImpl implements AuthChallengeService {
                 .email(c.getEmail())
                 .allowBiometric(c.getAllowBiometric())
                 .biometricRequested(c.getBiometricRequested())
+                .totpEnabled(totp)
                 .codeSent(c.getCodeHash() != null)
                 .expiraEn(c.getExpiraEn())
                 .authResponse(authResponse)
