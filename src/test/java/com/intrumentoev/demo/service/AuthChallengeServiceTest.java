@@ -234,4 +234,71 @@ class AuthChallengeServiceTest {
         AuthChallengeStatusResponse cancelled = service.cancelarChallenge(new ChallengeActionRequest(saved.getId(), saved.getPollToken()));
         assertThat(cancelled.getEstado()).isEqualTo("CANCELADO");
     }
+
+    @Test
+    void cambiarCorreoVerificacionActualizaCorreoYReenviaCodigo() {
+        auth.setEmailVerified(false);
+        AuthChallenge challenge = AuthChallenge.builder()
+                .id("ch-email-1")
+                .idClient(10L)
+                .email("typo@banco.com")
+                .purpose("EMAIL_VERIFICATION")
+                .channel("WEB")
+                .pollToken("poll-email-1")
+                .estado("PENDIENTE")
+                .attempts(0)
+                .expiraEn(OffsetDateTime.now().plusMinutes(10))
+                .build();
+
+        when(challengeRepository.findById("ch-email-1")).thenReturn(Optional.of(challenge));
+        when(authRepository.findByIdClient(10L)).thenReturn(Optional.of(auth));
+        when(authRepository.existsByEmail("correcto@banco.com")).thenReturn(false);
+        when(authRepository.save(any(Auth.class))).thenAnswer(i -> i.getArgument(0));
+        when(challengeRepository.save(any(AuthChallenge.class))).thenAnswer(i -> i.getArgument(0));
+        when(clientRepository.findById(10L)).thenReturn(Optional.empty());
+
+        AuthChallengeStatusResponse resp = service.cambiarCorreoVerificacion(
+                new ChangeVerificationEmailRequest("ch-email-1", "poll-email-1", "  Correcto@Banco.com ")
+        );
+
+        assertThat(resp.getEmail()).isEqualTo("correcto@banco.com");
+        assertThat(auth.getEmail()).isEqualTo("correcto@banco.com");
+        assertThat(challenge.getEmail()).isEqualTo("correcto@banco.com");
+        verify(emailService).enviarCodigoVerificacion(eq("correcto@banco.com"), eq("Cliente"), anyString(), eq("EMAIL_VERIFICATION"), anyLong());
+    }
+
+    @Test
+    void cambiarCorreoVerificacionRechazaCorreoDuplicadoYLogin2fa() {
+        auth.setEmailVerified(false);
+        AuthChallenge challenge = AuthChallenge.builder()
+                .id("ch-email-2")
+                .idClient(10L)
+                .email("typo@banco.com")
+                .purpose("EMAIL_VERIFICATION")
+                .channel("WEB")
+                .pollToken("poll-email-2")
+                .estado("PENDIENTE")
+                .attempts(0)
+                .expiraEn(OffsetDateTime.now().plusMinutes(10))
+                .build();
+
+        when(challengeRepository.findById("ch-email-2")).thenReturn(Optional.of(challenge));
+        when(authRepository.findByIdClient(10L)).thenReturn(Optional.of(auth));
+        when(authRepository.existsByEmail("ocupado@banco.com")).thenReturn(true);
+
+        assertThatThrownBy(() -> service.cambiarCorreoVerificacion(
+                new ChangeVerificationEmailRequest("ch-email-2", "poll-email-2", "ocupado@banco.com")
+        ))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCodeEnum")
+                .isEqualTo(ErrorCode.EMAIL_DUPLICATED);
+
+        challenge.setPurpose("LOGIN_2FA");
+        assertThatThrownBy(() -> service.cambiarCorreoVerificacion(
+                new ChangeVerificationEmailRequest("ch-email-2", "poll-email-2", "nuevo@banco.com")
+        ))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCodeEnum")
+                .isEqualTo(ErrorCode.BUSINESS_VALIDATION);
+    }
 }

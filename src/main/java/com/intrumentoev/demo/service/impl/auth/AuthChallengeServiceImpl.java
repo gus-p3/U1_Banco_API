@@ -10,12 +10,14 @@ import com.intrumentoev.demo.model.auth.*;
 import com.intrumentoev.demo.repository.auth.AuthChallengeRepository;
 import com.intrumentoev.demo.repository.auth.AuthRepository;
 import com.intrumentoev.demo.repository.client.ClientRepository;
+import com.intrumentoev.demo.repository.contactDetail.ContactDetailRepository;
 import com.intrumentoev.demo.service.service.auth.AuthChallengeService;
 import com.intrumentoev.demo.service.service.auth.EmailService;
 import com.intrumentoev.demo.service.service.auth.JwtTokenService;
 import com.intrumentoev.demo.service.service.gestopago.PushNotificationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -54,6 +56,9 @@ public class AuthChallengeServiceImpl implements AuthChallengeService {
     private final JwtTokenService jwtTokenService;
     private final AuthMapper authMapper;
     private final com.intrumentoev.demo.service.service.auth.TotpService totpService;
+
+    @Autowired(required = false)
+    private ContactDetailRepository contactDetailRepository;
 
     @Value("${auth.verification.ttl-seconds:600}")
     private long verificationTtlSeconds = 600L;
@@ -203,6 +208,67 @@ public class AuthChallengeServiceImpl implements AuthChallengeService {
                 : Math.max(1L, login2faTtlSeconds / 60L);
         String nombre = resolverNombreCliente(challenge.getIdClient());
         emailService.enviarCodigoVerificacion(challenge.getEmail(), nombre, code, challenge.getPurpose(), minutos);
+
+        return aEstadoRespuesta(challenge, null);
+    }
+
+    @Override
+    @Transactional
+    public AuthChallengeStatusResponse cambiarCorreoVerificacion(ChangeVerificationEmailRequest request) {
+        AuthChallenge challenge = obtenerYValidarPollToken(request.getChallengeId(), request.getPollToken());
+        validarPendienteVigente(challenge);
+
+        if (!PURPOSE_EMAIL_VERIFICATION.equals(challenge.getPurpose())) {
+            throw new BusinessException(
+                    ErrorCode.BUSINESS_VALIDATION,
+                    "Solo puedes cambiar el correo durante la verificación inicial de tu cuenta."
+            );
+        }
+
+        Auth auth = authRepository.findByIdClient(challenge.getIdClient())
+                .orElseThrow(() -> new BusinessException(ErrorCode.CLIENT_NOT_FOUND, String.valueOf(challenge.getIdClient())));
+
+        if (Boolean.TRUE.equals(auth.getEmailVerified())) {
+            throw new BusinessException(
+                    ErrorCode.BUSINESS_VALIDATION,
+                    "Tu cuenta ya fue verificada. Si deseas cambiar tu correo hazlo desde tu perfil."
+            );
+        }
+
+        String nuevoEmail = request.getNuevoEmail() != null ? request.getNuevoEmail().trim().toLowerCase() : "";
+        if (nuevoEmail.isBlank()) {
+            throw new BusinessException(ErrorCode.BUSINESS_VALIDATION, "El nuevo correo electrónico es obligatorio.");
+        }
+
+        if (!nuevoEmail.equalsIgnoreCase(auth.getEmail())) {
+            boolean existeEnAuth = authRepository.existsByEmail(nuevoEmail);
+            boolean existeEnContacto = contactDetailRepository != null && contactDetailRepository.existsByEmail(nuevoEmail);
+            if (existeEnAuth || existeEnContacto) {
+                throw new BusinessException(ErrorCode.EMAIL_DUPLICATED, nuevoEmail);
+            }
+
+            auth.setEmail(nuevoEmail);
+            authRepository.save(auth);
+
+            if (contactDetailRepository != null) {
+                contactDetailRepository.findByIdClient(challenge.getIdClient()).ifPresent(contact -> {
+                    contact.setEmail(nuevoEmail);
+                    contactDetailRepository.save(contact);
+                });
+            }
+            challenge.setEmail(nuevoEmail);
+        }
+
+        OffsetDateTime now = OffsetDateTime.now();
+        String code = generarCodigo6();
+        challenge.setCodeHash(hashCodigo(challenge.getId(), code));
+        challenge.setCodeSentAt(now);
+        challenge.setAttempts(0);
+        challengeRepository.save(challenge);
+
+        long minutos = Math.max(1L, verificationTtlSeconds / 60L);
+        String nombre = resolverNombreCliente(challenge.getIdClient());
+        emailService.enviarCodigoVerificacion(nuevoEmail, nombre, code, PURPOSE_EMAIL_VERIFICATION, minutos);
 
         return aEstadoRespuesta(challenge, null);
     }

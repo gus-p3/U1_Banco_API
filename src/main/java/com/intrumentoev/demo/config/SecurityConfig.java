@@ -52,6 +52,7 @@ public class SecurityConfig {
                                 "/v1/auth/login-biometrico",
                                 "/v1/auth/refresh",
                                 "/v1/auth/verificar-codigo",
+                                "/v1/auth/verificacion/cambiar-correo",
                                 "/v1/auth/2fa/enviar-codigo",
                                 "/v1/auth/2fa/solicitar-huella",
                                 "/v1/auth/2fa/estado",

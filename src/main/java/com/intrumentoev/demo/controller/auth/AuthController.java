@@ -196,6 +196,17 @@ public class AuthController {
         return ResponseEntity.ok(authChallengeService.verificarCodigo(request));
     }
 
+    @Operation(summary = "Corregir correo electrónico de una cuenta aún no verificada y reenviar código OTP")
+    @PostMapping(
+            value = "/verificacion/cambiar-correo",
+            consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE
+    )
+    public ResponseEntity<AuthChallengeStatusResponse> cambiarCorreoVerificacion(
+            @Valid @RequestBody ChangeVerificationEmailRequest request) {
+        return ResponseEntity.ok(authChallengeService.cambiarCorreoVerificacion(request));
+    }
+
     @Operation(summary = "Enviar o reenviar código 2FA por correo electrónico (Brevo)")
     @PostMapping(
             value = "/2fa/enviar-codigo",

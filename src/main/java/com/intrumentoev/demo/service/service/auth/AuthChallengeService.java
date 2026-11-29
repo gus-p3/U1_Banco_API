@@ -13,6 +13,8 @@ public interface AuthChallengeService {
 
     AuthChallengeStatusResponse enviarCodigoPorCorreo(ChallengeActionRequest request);
 
+    AuthChallengeStatusResponse cambiarCorreoVerificacion(ChangeVerificationEmailRequest request);
+
     AuthChallengeStatusResponse solicitarHuellaMovil(ChallengeActionRequest request);
 
     AuthResponse verificarCodigo(VerifyCodeRequest request);
