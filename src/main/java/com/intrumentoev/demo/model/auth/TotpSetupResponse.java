@@ -14,6 +14,7 @@ import lombok.NoArgsConstructor;
 public class TotpSetupResponse {
     private String secret;
     private String otpauthUri;
+    private String qrCodeDataUrl;
     @Builder.Default
     private Integer digits = 6;
     @Builder.Default

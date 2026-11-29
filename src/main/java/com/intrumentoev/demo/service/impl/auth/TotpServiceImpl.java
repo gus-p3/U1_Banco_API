@@ -49,6 +49,29 @@ public class TotpServiceImpl implements TotpService {
     }
 
     @Override
+    public String generateQrCodeDataUrl(String otpauthUri) {
+        if (otpauthUri == null || otpauthUri.isBlank()) {
+            return null;
+        }
+        try {
+            com.google.zxing.qrcode.QRCodeWriter qrCodeWriter = new com.google.zxing.qrcode.QRCodeWriter();
+            com.google.zxing.common.BitMatrix bitMatrix = qrCodeWriter.encode(
+                    otpauthUri,
+                    com.google.zxing.BarcodeFormat.QR_CODE,
+                    250,
+                    250
+            );
+            java.io.ByteArrayOutputStream pngOutputStream = new java.io.ByteArrayOutputStream();
+            com.google.zxing.client.j2se.MatrixToImageWriter.writeToStream(bitMatrix, "PNG", pngOutputStream);
+            byte[] pngData = pngOutputStream.toByteArray();
+            return "data:image/png;base64," + java.util.Base64.getEncoder().encodeToString(pngData);
+        } catch (Exception e) {
+            log.error("Error al generar código QR para URI TOTP: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    @Override
     public boolean verifyCode(String secretKey, String code) {
         if (secretKey == null || secretKey.isBlank() || code == null) {
             return false;

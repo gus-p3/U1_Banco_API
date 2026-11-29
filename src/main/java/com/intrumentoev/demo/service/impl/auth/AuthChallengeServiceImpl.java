@@ -366,9 +366,11 @@ public class AuthChallengeServiceImpl implements AuthChallengeService {
         authRepository.save(auth);
 
         String uri = totpService.generateTotpUri(auth.getEmail(), secret);
+        String qrCode = totpService.generateQrCodeDataUrl(uri);
         return TotpSetupResponse.builder()
                 .secret(secret)
                 .otpauthUri(uri)
+                .qrCodeDataUrl(qrCode)
                 .digits(6)
                 .period(30)
                 .message("Escanea el código QR o copia la clave secreta en Google Authenticator, luego introduce el código de 6 dígitos para activarlo.")

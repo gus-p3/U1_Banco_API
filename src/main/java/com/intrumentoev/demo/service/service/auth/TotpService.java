@@ -13,6 +13,11 @@ public interface TotpService {
     String generateTotpUri(String email, String secretKey);
 
     /**
+     * Genera una imagen QR en formato Data URL (data:image/png;base64,...) lista para renderizar en clientes móviles y web.
+     */
+    String generateQrCodeDataUrl(String otpauthUri);
+
+    /**
      * Valida si un código numérico de 6 dígitos coincide con la clave secreta en la ventana de tiempo actual (+/- 30s).
      */
     boolean verifyCode(String secretKey, String code);
